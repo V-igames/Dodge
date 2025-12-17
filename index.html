@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebRTC Mic to TV</title>
+    
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #1a1a1a; color: #fff; text-align: center; margin: 0; padding: 20px; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; }
+        h1 { margin-bottom: 10px; font-size: 1.5rem; }
+        p { color: #ccc; margin-bottom: 20px; }
+        .btn { background: #007bff; color: white; border: none; padding: 15px 30px; font-size: 18px; border-radius: 8px; cursor: pointer; margin: 10px; width: 80%; max-width: 300px; transition: 0.2s; }
+        .btn:active { transform: scale(0.98); }
+        .btn-red { background: #dc3545; }
+        .box { background: #2d2d2d; padding: 20px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.5); width: 100%; max-width: 400px; display: none; flex-direction: column; align-items: center; }
+        #qrcode { background: white; padding: 10px; border-radius: 8px; margin: 20px 0; }
+        #status { font-weight: bold; margin-top: 10px; color: #ffc107; }
+        #reader { width: 100%; max-width: 300px; margin-top: 20px; border-radius: 8px; overflow: hidden; }
+        
+        /* Visualizer sederhana */
+        .visualizer { display: flex; gap: 3px; height: 30px; align-items: flex-end; justify-content: center; margin-top: 20px; }
+        .bar { width: 5px; background: #00ff88; height: 5px; border-radius: 2px; transition: height 0.1s; }
+    </style>
+</head>
+<body>
+
+    <div id="selection-screen" class="box" style="display: flex;">
+        <h1>Pilih Mode Device</h1>
+        <p>Gunakan TV sebagai Speaker, HP sebagai Mic.</p>
+        <button class="btn" onclick="startAsTV()">📺 Mode TV (Speaker)</button>
+        <button class="btn" onclick="startAsPhone()">🎤 Mode HP (Mic)</button>
+    </div>
+
+    <div id="tv-screen" class="box">
+        <h1>📺 Mode TV</h1>
+        <p>Scan QR ini dengan HP Anda</p>
+        <div id="qrcode"></div>
+        <div id="status">Menunggu koneksi...</div>
+        <p style="font-size: 12px; color: #888;">Klik di mana saja jika audio tidak keluar (Autoplay Policy)</p>
+        <audio id="remoteAudio" autoplay></audio>
+        <div class="visualizer" id="tv-viz">
+            <div class="bar"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div>
+        </div>
+    </div>
+
+    <div id="phone-screen" class="box">
+        <h1>🎤 Mode HP</h1>
+        <div id="mic-controls" style="display:none;">
+            <div style="font-size: 50px;">🎙️</div>
+            <p>Mic Aktif. Suara dikirim ke TV.</p>
+            <button class="btn btn-red" onclick="location.reload()">Putuskan</button>
+        </div>
+        
+        <div id="scanner-container">
+            <p>Arahkan kamera ke QR Code di TV</p>
+            <div id="reader"></div>
+        </div>
+        <div id="phone-status">Siapkan kamera...</div>
+    </div>
+
+    <script>
+        // --- Konfigurasi PeerJS ---
+        // Kita menggunakan server publik PeerJS. 
+        // Untuk produksi serius, disarankan host server PeerJS sendiri.
+        let peer = null;
+        let conn = null;
+
+        // Cek URL Params untuk auto-connect (jika QR discan)
+        const urlParams = new URLSearchParams(window.location.search);
+        const targetPeerId = urlParams.get('connectTo');
+
+        // Jika ada parameter connectTo, otomatis masuk mode HP
+        if (targetPeerId) {
+            document.getElementById('selection-screen').style.display = 'none';
+            startMicMode(targetPeerId);
+        }
+
+        // --- Logika TV (Receiver) ---
+        function startAsTV() {
+            showScreen('tv-screen');
+            document.getElementById('status').innerText = "Menghubungkan ke server...";
+
+            // Inisialisasi Peer dengan ID acak
+            peer = new Peer();
+
+            peer.on('open', (id) => {
+                document.getElementById('status').innerText = "Siap dipairing!";
+                
+                // Buat URL lengkap untuk QR Code
+                const fullUrl = window.location.href.split('?')[0] + '?connectTo=' + id;
+                
+                // Generate QR
+                new QRCode(document.getElementById("qrcode"), {
+                    text: fullUrl,
+                    width: 200,
+                    height: 200
+                });
+            });
+
+            // Saat menerima panggilan (Audio Stream)
+            peer.on('call', (call) => {
+                document.getElementById('status').innerText = "HP Terhubung! Menerima suara...";
+                document.getElementById('status').style.color = "#00ff88";
+
+                call.answer(); // Terima panggilan tanpa kirim balik stream
+
+                call.on('stream', (remoteStream) => {
+                    const audioElem = document.getElementById('remoteAudio');
+                    audioElem.srcObject = remoteStream;
+                    
+                    // Visualizer palsu (hanya animasi agar terlihat aktif)
+                    animateBars();
+                    
+                    // Pastikan audio jalan (browser modern memblokir autoplay kadang-kadang)
+                    audioElem.play().catch(e => {
+                        document.getElementById('status').innerText = "Klik layar untuk mengizinkan audio!";
+                    });
+                });
+            });
+        }
+
+        // --- Logika HP (Sender) ---
+        function startAsPhone() {
+            showScreen('phone-screen');
+            
+            // Inisialisasi Scanner
+            const html5QrCode = new Html5Qrcode("reader");
+            const config = { fps: 10, qrbox: { width: 250, height: 250 } };
+            
+            html5QrCode.start({ facingMode: "environment" }, config, (decodedText) => {
+                // Sukses scan
+                html5QrCode.stop();
+                // Ambil ID dari URL hasil scan
+                try {
+                    const url = new URL(decodedText);
+                    const peerId = url.searchParams.get('connectTo');
+                    if(peerId) {
+                        startMicMode(peerId);
+                    } else {
+                        alert("QR Code tidak valid!");
+                    }
+                } catch(e) {
+                    alert("Gagal membaca QR: " + e);
+                }
+            }).catch(err => {
+                document.getElementById('phone-status').innerText = "Izin kamera diperlukan.";
+            });
+        }
+
+        function startMicMode(remoteId) {
+            showScreen('phone-screen');
+            document.getElementById('scanner-container').style.display = 'none';
+            document.getElementById('phone-status').innerText = "Mengakses Mikrofon...";
+
+            // Setting Audio agar delay minim (Low Latency)
+            const constraints = {
+                audio: {
+                    echoCancellation: false,
+                    noiseSuppression: false,
+                    autoGainControl: false,
+                    latency: 0
+                }
+            };
+
+            navigator.mediaDevices.getUserMedia(constraints).then((stream) => {
+                document.getElementById('phone-status').innerText = "Menghubungkan ke TV...";
+                
+                peer = new Peer();
+                
+                peer.on('open', () => {
+                    const call = peer.call(remoteId, stream);
+                    
+                    call.on('open', () => {
+                        // Koneksi berhasil
+                    });
+                    
+                    // UI Update
+                    document.getElementById('phone-status').style.display = 'none';
+                    document.getElementById('mic-controls').style.display = 'flex';
+                });
+
+                peer.on('error', (err) => {
+                    alert("Gagal koneksi: " + err);
+                    location.href = window.location.href.split('?')[0]; // Reset
+                });
+
+            }).catch((err) => {
+                alert("Gagal akses Mic: " + err);
+            });
+        }
+
+        // --- Helper Functions ---
+        function showScreen(id) {
+            document.querySelectorAll('.box').forEach(el => el.style.display = 'none');
+            document.getElementById(id).style.display = 'flex';
+        }
+
+        function animateBars() {
+            const bars = document.querySelectorAll('.bar');
+            setInterval(() => {
+                bars.forEach(bar => {
+                    bar.style.height = Math.floor(Math.random() * 25 + 5) + 'px';
+                });
+            }, 100);
+        }
+    </script>
+</body>
+</html>
